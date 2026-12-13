@@ -83,7 +83,8 @@ test('invalid ticket counts never call the booking operation', async t => {
 test('signup uses one database operation and validates inputs', async t => {
     const f = await fixture(t);
     const body = { username: 'new-rider', password: 'new-pass', email: 'rider@example.test', passengerID: 'NEW1', name: 'New Rider', contactNumber: '0500000000' };
-    assert.equal((await post(f.base, '/api/passenger_users', body)).status, 201);
+   const signupResponse = await post(f.base, '/api/passenger_users', body);
+assert.equal(signupResponse.status, 201, await signupResponse.text());
     assert.equal(f.calls.filter(call => call.rpc === 'app_register_passenger').length, 1);
     assert.equal((await post(f.base, '/api/passenger_users', { ...body, username: "x');alert(1)" })).status, 400);
     assert.equal((await fetch(f.base + '/api/passenger_users')).status, 410);
