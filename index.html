@@ -269,6 +269,23 @@
                         </div>
                         <button type="submit" class="primary-btn" style="width:auto; padding:10px 25px;">Add Route</button>
                     </form>
+                    <form onsubmit="bulkUpdateRouteDates(event)" style="margin-top:24px;">
+                        <h4>Update Route Dates Together</h4>
+                        <div class="form-group">
+                            <label for="bulk-route-date">New Departure Date (Saudi Arabia)</label>
+                            <input type="date" id="bulk-route-date" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="bulk-route-daily">Automatic Daily Date Update</label>
+                            <select id="bulk-route-daily">
+                                <option value="keep">Keep current settings</option>
+                                <option value="enable">Enable daily updates</option>
+                                <option value="disable">Disable daily updates</option>
+                            </select>
+                        </div>
+                        <p class="text-small">Applies the selected date to routes without ticket records. Cancelled routes are skipped.</p>
+                        <button type="submit" class="primary-btn" style="width:auto; padding:10px 25px;">Update Route Dates</button>
+                    </form>
                 </div>
                 <table class="management-table">
                     <thead>
@@ -737,9 +754,19 @@
             return data;
         }
 
+        const riyadhDateFormatter = new Intl.DateTimeFormat('sv-SE', {
+            timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit'
+        });
+
         async function loadSchedules() {
             const schedule = await fetchTrainSchedules();
             if (!schedule) return;
+            const today = schedule.today || riyadhDateFormatter.format();
+            for (const id of ['new-route-date', 'bulk-route-date']) {
+                const input = document.getElementById(id);
+                input.min = today;
+                if (input.value < today) input.value = today;
+            }
             const trains = schedule.trains;
             const list = document.getElementById('scheduleList');
             let htmlStr = '';
@@ -779,7 +806,7 @@
             document.getElementById('editPrice').value = price;
             document.getElementById('editStatus').value = status;
             document.getElementById('editDate').value = date || '';
-            document.getElementById('editDate').min = new Date().toISOString().split('T')[0];
+            document.getElementById('editDate').min = riyadhDateFormatter.format();
             document.getElementById('editTime').value = time || '10:00';
             document.getElementById('editCapacity').value = capacity || 50;
             document.getElementById('editCurrentBooked').value = booked || 0;
@@ -803,7 +830,7 @@
                 return;
             }
 
-            const today = new Date().toISOString().split('T')[0];
+            const today = riyadhDateFormatter.format();
             if(newDate && newDate < today) {
                 showSmartModal('error', 'Invalid Date', 'Departure date cannot be in the past.');
                 return;
@@ -941,6 +968,34 @@
             } finally {
                 submit.disabled = false;
             }
+        }
+
+        function bulkUpdateRouteDates(event) {
+            event.preventDefault();
+            const submit = event.currentTarget.querySelector('button[type="submit"]');
+            const departureDate = document.getElementById('bulk-route-date').value;
+            const dailySetting = document.getElementById('bulk-route-daily').value;
+            const repeatDaily = dailySetting === 'keep' ? null : dailySetting === 'enable';
+            const repeatMessage = repeatDaily === null ? 'Daily update settings will be kept.'
+                : `Daily updates will be ${repeatDaily ? 'enabled' : 'disabled'} for those routes.`;
+            showSmartModal('confirm', 'Update Route Dates',
+                `Set eligible routes to <strong>${escapeHtml(departureDate)}</strong>? ${repeatMessage}`, async () => {
+                    submit.disabled = true;
+                    try {
+                        const response = await apiFetch(`${API_URL}/trains/reschedule`, {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ departureDate, repeatDaily })
+                        });
+                        const { updated, skipped } = await response.json();
+                        showSmartModal('success', 'Route Dates Updated',
+                            `${updated} route(s) updated. ${skipped} route(s) kept their dates because they have ticket records.`);
+                        loadSchedules();
+                    } catch (error) {
+                        if (error instanceof TypeError) showSmartModal('error', 'Connection Error', 'Could not reach the server. Please try again.');
+                    } finally {
+                        submit.disabled = false;
+                    }
+                });
         }
 
         function deleteRoute(id) {
