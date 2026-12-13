@@ -82,11 +82,32 @@ test('invalid ticket counts never call the booking operation', async t => {
 
 test('signup uses one database operation and validates inputs', async t => {
     const f = await fixture(t);
-    const body = { username: 'new-rider', password: 'new-pass', email: 'rider@example.test', passengerID: 'NEW1', name: 'New Rider', contactNumber: '0500000000' };
-    assert.equal((await post(f.base, '/api/passenger_users', body)).status, 201);
+    const body = { username: 'new-rider', password: 'Metro#12', email: 'rider@example.test', passengerID: 'NEW1', name: 'New Rider', contactNumber: '0500000000' };
+    const signupResponse = await post(f.base, '/api/passenger_users', body);
+    assert.equal(signupResponse.status, 201, await signupResponse.text());
     assert.equal(f.calls.filter(call => call.rpc === 'app_register_passenger').length, 1);
     assert.equal((await post(f.base, '/api/passenger_users', { ...body, username: "x');alert(1)" })).status, 400);
     assert.equal((await fetch(f.base + '/api/passenger_users')).status, 410);
+});
+
+test('signup explains password validation failures without writing to the database', async t => {
+    const f = await fixture(t);
+    const body = { username: 'new-rider', email: 'rider@example.test', passengerID: 'NEW1', name: 'New Rider', contactNumber: '0500000000' };
+    const invalidPasswords = [
+        ['Metr#12', /at least 8 characters/],
+        ['metro#12', /uppercase English letter/],
+        ['Metro#ab', /one digit/],
+        ['Metro123', /one symbol/],
+        ['Metro#12ع', /only English letters/],
+        ['Metro #12', /Spaces are not allowed/],
+        ['Metro#12' + 'a'.repeat(248), /no more than 255 characters/]
+    ];
+    for (const [password, reason] of invalidPasswords) {
+        const response = await post(f.base, '/api/passenger_users', { ...body, password });
+        assert.equal(response.status, 400);
+        assert.match((await response.json()).message, reason);
+    }
+    assert.equal(f.calls.length, 0);
 });
 
 test('password change targets the signed-in account and invalidates existing sessions', async t => {
