@@ -4,7 +4,7 @@ const { randomBytes, randomInt, createHash, timingSafeEqual } = require('node:cr
 const { createClient } = require('@supabase/supabase-js');
 const { createTrainScheduleService } = require('./train-schedules');
 
-const { hashPassword, verifyPassword, validPassword } = require('./password-security');
+const { hashPassword, verifyPassword, passwordValidationError } = require('./password-security');
 
 
 const supabaseUrl = process.env.SUPABASE_URL || 'https://gmjpifzyghtosnktcebn.supabase.co';
@@ -160,10 +160,12 @@ function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
         const { username, email } = credentials(req.body);
         const passengerID = text(req.body.passengerID, 'passenger ID', 20);
         if (!/^[a-zA-Z0-9_-]+$/.test(passengerID)) throw fail('Invalid passenger ID.');
+        const signupPassword = req.body.password;
+        const passwordError = passwordValidationError(signupPassword);
+        if (passwordError) throw fail(passwordError);
         check(await db.rpc('app_register_passenger', {
-            p_username: username, p_email: email, 
-p_password: await hashPassword(password(req.body.password)),
-
+            p_username: username, p_email: email,
+            p_password: await hashPassword(signupPassword),
             p_passenger_id: passengerID, p_name: text(req.body.name, 'name'),
             p_contact: text(req.body.contactNumber, 'contact number', 20)
         }));

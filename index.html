@@ -211,7 +211,11 @@
                 </div>
                 <div class="form-row">
                     <div class="form-group"><label>Username</label><input type="text" id="reg-pass-username" required></div>
-                    <div class="form-group"><label>Password</label><input type="password" id="reg-pass-password" minlength="6" maxlength="255" required></div>
+                    <div class="form-group">
+                        <label for="reg-pass-password">Password</label>
+                        <input type="password" id="reg-pass-password" autocomplete="new-password" aria-describedby="reg-pass-password-hint" required>
+                        <small id="reg-pass-password-hint" class="text-small">Use 8–255 characters, including an uppercase English letter, a number, and a symbol. Use English letters and no spaces.</small>
+                    </div>
                 </div>
                 <button type="submit" class="primary-btn">Create Passenger Account</button>
                 <div style="text-align: center; margin-top: 15px;"><span class="toggle-link" onclick="toggleAuthMode('login')">Back to Login</span></div>
