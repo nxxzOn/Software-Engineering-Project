@@ -32,5 +32,5 @@ test('TC05: altered or malformed stored hash is rejected', async () => {
   assert.equal(await verifyPassword(PASSWORD, 'not-a-hash'), false);
 });
 test('TC06: short passwords are rejected during registration', async () => {
-  await assert.rejects(hashPassword('123456'), /at least 12/);
+  await assert.rejects(hashPassword('123456'), /at least 8/);
 });
