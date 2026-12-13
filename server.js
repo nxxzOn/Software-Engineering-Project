@@ -27,7 +27,7 @@ const equalPassword = (a, b) => timingSafeEqual(
     createHash('sha256').update(b).digest()
 );
 
-function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
+function createApp({ supabaseClient, databaseClient, scheduleService, now = Date.now } = {}) {
     const app = express();
     app.disable('x-powered-by');
     app.use(express.json({ limit: '3mb' }));
@@ -38,13 +38,41 @@ function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
     const publicDb = supabaseClient || createClient(supabaseUrl, publishableKey, options);
     const db = databaseClient || (process.env.SUPABASE_SERVER_KEY
         ? createClient(supabaseUrl, process.env.SUPABASE_SERVER_KEY, options) : null);
+    const todayInRiyadh = () => riyadhDate.format(new Date(now()));
+    let lastRefreshDate;
+    let refreshRetryAt = 0;
+    let dailyRefresh;
+    function refreshDailyDates() {
+        if (!db || scheduleService) return;
+        if (dailyRefresh) return dailyRefresh;
+        const today = todayInRiyadh();
+        if (lastRefreshDate === today || now() < refreshRetryAt) return;
+        dailyRefresh = Promise.resolve().then(async () => {
+            try {
+                const { error } = await db.rpc('app_shift_train_dates', { p_date: null, p_repeat_daily: null })
+                    .abortSignal(AbortSignal.timeout(1500));
+                if (error) throw error;
+                lastRefreshDate = today;
+            } catch (error) {
+                refreshRetryAt = now() + 60000;
+                if (error.code !== 'PGRST202') console.error('Daily route refresh failed:', error.code || error.name);
+            } finally {
+                dailyRefresh = undefined;
+            }
+        });
+        return dailyRefresh;
+    }
     const schedules = scheduleService || createTrainScheduleService({
-        fetchTrains: signal => publicDb.from('trains').select('*').order('trainID').abortSignal(signal)
+        fetchTrains: async signal => {
+            await refreshDailyDates();
+            return publicDb.from('trains').select('*').order('trainID').abortSignal(signal);
+        }
     });
     const sessions = new Map();
     const attempts = new Map();
     const ttl = 8 * 60 * 60 * 1000;
     const cleanup = setInterval(() => {
+        void refreshDailyDates();
         const now = Date.now();
         for (const [key, session] of sessions) if (session.expires <= now) sessions.delete(key);
         for (const [key, attempt] of attempts) if (attempt.until <= now) attempts.delete(key);
@@ -121,8 +149,8 @@ function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
     app.get('/api/trains', async (req, res) => {
         try {
             const schedule = await schedules.getTrainSchedulesWithFallback();
-            const today = riyadhDate.format();
-            res.json({ ...schedule, trains: schedule.trains.map(train => ({
+            const today = todayInRiyadh();
+            res.json({ ...schedule, today, trains: schedule.trains.map(train => ({
                 ...train,
                 bookingUnavailableReason: trainRestriction(train, today)
             })) });
@@ -203,7 +231,7 @@ function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
         if (!schedule.bookingAllowed) throw fail('Booking is temporarily unavailable. Refresh schedules and try again later.', 503);
         const trainID = text(req.body.trainID, 'train ID', 10);
         const train = schedule.trains.find(row => row.trainID === trainID);
-        const restriction = train && trainRestriction(train, riyadhDate.format());
+        const restriction = train && trainRestriction(train, todayInRiyadh());
         if (restriction) throw fail(restriction, 409);
         const passengerID = req.role === 'passenger' ? req.account.passengerID : text(req.body.passengerID, 'passenger ID', 20);
         const result = check(await db.rpc('app_book', {
@@ -259,8 +287,8 @@ function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
         const arrivalStation = text(req.body.arrivalStation, 'arrival station');
         const price = req.body.price === null || String(req.body.price).trim() === '' ? NaN : Number(req.body.price);
         if (!Number.isFinite(price) || price < 0 || departureStation.toLowerCase() === arrivalStation.toLowerCase()) throw fail('Choose two different stations and enter a valid price.');
-        const today = riyadhDate.format();
-        const tomorrow = riyadhDate.format(new Date(Date.now() + 86400000));
+        const today = todayInRiyadh();
+        const tomorrow = riyadhDate.format(new Date(now() + 86400000));
         const { departureDate = tomorrow, departureTime = '10:00', totalCapacity = 50 } = req.body;
         if (typeof departureDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(departureDate) || departureDate < today) throw fail('Choose a departure date today or later.');
         if (typeof departureTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(departureTime)) throw fail('Enter a valid departure time.');
@@ -272,6 +300,18 @@ function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
             departuretime: departureTime, price, totalCapacity, availableSeats: totalCapacity, status: 'On Time'
         }));
         res.status(201).json({ message: 'Route created.' });
+    });
+    app.post('/api/trains/reschedule', allow('admin'), async (req, res) => {
+        const { departureDate, repeatDaily = null } = req.body || {};
+        if (typeof departureDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(departureDate) || departureDate < todayInRiyadh()) {
+            throw fail('Choose a departure date today or later.');
+        }
+        if (repeatDaily !== null && typeof repeatDaily !== 'boolean') throw fail('Choose a valid daily update setting.');
+        const result = await db.rpc('app_shift_train_dates', {
+            p_date: departureDate, p_repeat_daily: repeatDaily
+        });
+        if (result.error?.code === 'PGRST202') throw fail('Bulk date changes are temporarily unavailable. Please contact support.', 503);
+        res.json(check(result));
     });
     app.delete('/api/trains/:id', allow('admin'), async (req, res) => {
         const trainID = text(req.params.id, 'train ID', 10);
