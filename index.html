@@ -255,13 +255,20 @@
             <button type="button" class="select-btn" onclick="loadSchedules()">Refresh schedules</button>
             <div style="overflow-x: auto;">
                <div id="add-route-box" style="background: var(--bg-input); padding: 20px; border-radius: 12px; margin-bottom: 25px; border: 1px solid var(--border-color); display: none;">
-                    <h4 style="margin-top:0; margin-bottom:15px; color: var(--text-main);">Add New Train Route</h4>
-                    <div class="form-row" style="display:flex; gap:15px;">
-                        <div class="form-group" style="flex:1;"><label>Departure Station</label><input type="text" id="new-dep" placeholder="e.g. Riyadh"></div>
-                        <div class="form-group" style="flex:1;"><label>Arrival Station</label><input type="text" id="new-arr" placeholder="e.g. Dammam"></div>
-                        <div class="form-group" style="flex:1;"><label>Price (SAR)</label><input type="number" id="new-price" placeholder="150"></div>
-                    </div>
-                    <button onclick="createNewRoute()" class="primary-btn" style="width:auto; padding:10px 25px;">Add Route</button>
+                    <form onsubmit="createNewRoute(event)">
+                        <h4 style="margin-top:0; margin-bottom:15px; color: var(--text-main);">Add New Train Route</h4>
+                        <div class="form-row">
+                            <div class="form-group"><label for="new-dep">Departure Station</label><input type="text" id="new-dep" placeholder="e.g. Riyadh" maxlength="100" required></div>
+                            <div class="form-group"><label for="new-arr">Arrival Station</label><input type="text" id="new-arr" placeholder="e.g. Dammam" maxlength="100" required></div>
+                            <div class="form-group"><label for="new-price">Price (SAR)</label><input type="number" id="new-price" min="0" step="0.01" placeholder="150" required></div>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group"><label for="new-route-date">Departure Date</label><input type="date" id="new-route-date" required></div>
+                            <div class="form-group"><label for="new-route-time">Departure Time (Saudi Arabia)</label><input type="time" id="new-route-time" value="10:00" required></div>
+                            <div class="form-group"><label for="new-route-capacity">Capacity</label><input type="number" id="new-route-capacity" min="1" max="100000" value="50" required></div>
+                        </div>
+                        <button type="submit" class="primary-btn" style="width:auto; padding:10px 25px;">Add Route</button>
+                    </form>
                 </div>
                 <table class="management-table">
                     <thead>
@@ -741,12 +748,14 @@
                 const dbStatus = t.status || 'On Time';
                 let statusClass = 'status-on-time';
                 if(dbStatus === 'Delayed') statusClass = 'status-delayed';
-                if(dbStatus === 'Cancelled' || t.availableSeats === 0) statusClass = 'status-cancelled';
-                const finalStatus = t.availableSeats === 0 ? 'Full' : dbStatus;
+                if (t.bookingUnavailableReason || Number(t.availableSeats) <= 0) statusClass = 'status-cancelled';
+                const finalStatus = t.bookingUnavailableReason && dbStatus !== 'Cancelled' ? 'Departed'
+                    : dbStatus === 'Cancelled' ? dbStatus : Number(t.availableSeats) <= 0 ? 'Full' : dbStatus;
 
                 const actionsHtml = (currentRole === 'admin' && schedule.bookingAllowed) ? `
                     <td style="text-align: center; width: 100px;">
                         <button class="action-btn" onclick="openEditModal(${inlineArg(t.trainID)}, ${inlineArg(t.price)}, ${inlineArg(dbStatus)}, ${inlineArg(t.departureDate)}, ${inlineArg(t.departuretime || '10:00')}, ${inlineArg(t.totalCapacity)}, '${t.totalCapacity - t.availableSeats}')" title="Edit">✏️</button>
+                        <button type="button" class="action-btn" onclick="deleteRoute(${inlineArg(t.trainID)})" aria-label="Delete route" title="Delete route">🗑️</button>
                     </td>` : '';
 
                 htmlStr += `
@@ -838,16 +847,20 @@
             let htmlStr = '';
             
             trains.forEach(t => {
-                const dbStatus = t.status || 'On Time';
-                const isUnavailable = !schedule.bookingAllowed || t.availableSeats === 0 || dbStatus === 'Cancelled';
-                let btnHtml = isUnavailable 
+                const unavailableReason = t.bookingUnavailableReason ||
+                    (t.status === 'Cancelled' ? 'This train has been cancelled.' : '') ||
+                    (Number(t.availableSeats) <= 0 ? 'No seats available.' : '');
+                const isUnavailable = !schedule.bookingAllowed || Boolean(unavailableReason);
+                const btnHtml = isUnavailable
                     ? `<button type="button" class="select-btn" style="border-color:#dc2626; color:#dc2626; cursor:not-allowed;" disabled>Unavailable</button>` 
                     : `<button type="button" class="select-btn" onclick="selectTrainForBooking(${inlineArg(t.trainID)})">Select</button>`;
 
                 htmlStr += `
                     <div class="train-card searchable-card">
                         <div class="train-card-info">
-                            <strong class="search-target">${t.trainName || 'Route'} (${escapeHtml(t.trainID)})</strong>
+                            <strong class="search-target">${escapeHtml(t.trainName || 'Route')} (${escapeHtml(t.trainID)})</strong>
+                            <span>${escapeHtml(t.departureDate || '')} ${escapeHtml(t.departuretime || '')}</span>
+                            ${unavailableReason ? `<span>${escapeHtml(unavailableReason)}</span>` : ''}
                             <span class="search-target">${escapeHtml(t.departureStation)} ➔ ${escapeHtml(t.arrivalStation)} | ${escapeHtml(t.price)} SAR | <strong>${escapeHtml(t.availableSeats)} Seats Left</strong></span>
                         </div>
                         ${btnHtml}
@@ -902,23 +915,44 @@
             }
         }
 
-        async function createNewRoute() {
-            const dep = document.getElementById('new-dep').value;
-            const arr = document.getElementById('new-arr').value;
-            const price = document.getElementById('new-price').value;
-            if(!dep || !arr || !price) { showSmartModal('error', 'Fields Required', 'Please fill all route fields.'); return; }
-            
-            await apiFetch(`${API_URL}/trains`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ departureStation: dep, arrivalStation: arr, price: price })
+        async function createNewRoute(event) {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const submit = form.querySelector('button[type="submit"]');
+            submit.disabled = true;
+            try {
+                await apiFetch(`${API_URL}/trains`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        departureStation: document.getElementById('new-dep').value,
+                        arrivalStation: document.getElementById('new-arr').value,
+                        price: document.getElementById('new-price').valueAsNumber,
+                        departureDate: document.getElementById('new-route-date').value,
+                        departureTime: document.getElementById('new-route-time').value,
+                        totalCapacity: document.getElementById('new-route-capacity').valueAsNumber
+                    })
+                });
+                form.reset();
+                showSmartModal('success', 'Route Added', 'New train route created successfully.');
+                loadSchedules();
+            } catch (error) {
+                if (error instanceof TypeError) showSmartModal('error', 'Connection Error', 'Could not reach the server. Please try again.');
+            } finally {
+                submit.disabled = false;
+            }
+        }
+
+        function deleteRoute(id) {
+            showSmartModal('confirm', 'Delete Route', `Delete train route <strong>${escapeHtml(id)}</strong>?`, async () => {
+                try {
+                    await apiFetch(`${API_URL}/trains/${encodeURIComponent(id)}`, { method: 'DELETE' });
+                    showSmartModal('success', 'Route Deleted', 'The route was removed from the schedule.');
+                    loadSchedules();
+                } catch (error) {
+                    if (error instanceof TypeError) showSmartModal('error', 'Connection Error', 'Could not reach the server. Please try again.');
+                }
             });
-            
-            document.getElementById('new-dep').value = '';
-            document.getElementById('new-arr').value = '';
-            document.getElementById('new-price').value = '';
-            showSmartModal('success', 'Route Added', 'New train route created successfully!');
-            loadSchedules();
         }
 
         async function bookTicket(event) {

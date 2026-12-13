@@ -3,6 +3,13 @@ const path = require('path');
 const { randomBytes, randomInt, createHash, timingSafeEqual } = require('node:crypto');
 const { createClient } = require('@supabase/supabase-js');
 const { createTrainScheduleService } = require('./train-schedules');
+const riyadhDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+function trainRestriction(train, today) {
+    if (train.status === 'Cancelled') return 'This train has been cancelled.';
+    if (train.departureDate && train.departureDate < today) return 'This train’s departure date has passed.';
+    return '';
+}
 
 const { hashPassword, verifyPassword, passwordValidationError } = require('./password-security');
 
@@ -112,7 +119,14 @@ function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
 
     app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
     app.get('/api/trains', async (req, res) => {
-        try { res.json(await schedules.getTrainSchedulesWithFallback()); }
+        try {
+            const schedule = await schedules.getTrainSchedulesWithFallback();
+            const today = riyadhDate.format();
+            res.json({ ...schedule, trains: schedule.trains.map(train => ({
+                ...train,
+                bookingUnavailableReason: trainRestriction(train, today)
+            })) });
+        }
         catch (error) {
             res.status(error.status || 500).json({ trains: [], source: 'unavailable', bookingAllowed: false, lastUpdated: null, message: error.message });
         }
@@ -187,9 +201,13 @@ function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
         if (!Number.isInteger(count) || count < 1 || count > 20) throw fail('Number of tickets must be an integer between 1 and 20.');
         const schedule = await schedules.getTrainSchedulesWithFallback();
         if (!schedule.bookingAllowed) throw fail('Booking is temporarily unavailable. Refresh schedules and try again later.', 503);
+        const trainID = text(req.body.trainID, 'train ID', 10);
+        const train = schedule.trains.find(row => row.trainID === trainID);
+        const restriction = train && trainRestriction(train, riyadhDate.format());
+        if (restriction) throw fail(restriction, 409);
         const passengerID = req.role === 'passenger' ? req.account.passengerID : text(req.body.passengerID, 'passenger ID', 20);
         const result = check(await db.rpc('app_book', {
-            p_train_id: text(req.body.trainID, 'train ID', 10), p_passenger_id: passengerID,
+            p_train_id: trainID, p_passenger_id: passengerID,
             p_name: req.role === 'passenger' ? req.account.name : text(req.body.name, 'name'),
             p_contact: req.role === 'passenger' ? req.account.contactNumber : text(req.body.contactNumber, 'contact number', 20),
             p_payment: req.body.paymentMethod, p_count: count
@@ -239,16 +257,29 @@ function createApp({ supabaseClient, databaseClient, scheduleService } = {}) {
     app.post('/api/trains', allow('admin'), async (req, res) => {
         const departureStation = text(req.body.departureStation, 'departure station');
         const arrivalStation = text(req.body.arrivalStation, 'arrival station');
-        const price = Number(req.body.price);
-        if (req.body.price === '' || !Number.isFinite(price) || price < 0 || departureStation === arrivalStation) throw fail('Invalid route or price.');
-        const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+        const price = req.body.price === null || String(req.body.price).trim() === '' ? NaN : Number(req.body.price);
+        if (!Number.isFinite(price) || price < 0 || departureStation.toLowerCase() === arrivalStation.toLowerCase()) throw fail('Choose two different stations and enter a valid price.');
+        const today = riyadhDate.format();
+        const tomorrow = riyadhDate.format(new Date(Date.now() + 86400000));
+        const { departureDate = tomorrow, departureTime = '10:00', totalCapacity = 50 } = req.body;
+        if (typeof departureDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(departureDate) || departureDate < today) throw fail('Choose a departure date today or later.');
+        if (typeof departureTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(departureTime)) throw fail('Enter a valid departure time.');
+        if (!Number.isInteger(totalCapacity) || totalCapacity < 1 || totalCapacity > 100000) throw fail('Capacity must be between 1 and 100,000 seats.');
         check(await db.from('trains').insert({
             trainID: 'TR-' + randomInt(1000000, 10000000),
             trainName: `${departureStation} to ${arrivalStation}`.slice(0, 100),
-            departureStation, arrivalStation, departureDate: tomorrow,
-            departuretime: '10:00', price, totalCapacity: 50, availableSeats: 50, status: 'On Time'
+            departureStation, arrivalStation, departureDate,
+            departuretime: departureTime, price, totalCapacity, availableSeats: totalCapacity, status: 'On Time'
         }));
         res.status(201).json({ message: 'Route created.' });
+    });
+    app.delete('/api/trains/:id', allow('admin'), async (req, res) => {
+        const trainID = text(req.params.id, 'train ID', 10);
+        const result = await db.rpc('app_delete_train', { p_train_id: trainID });
+        if (result.error?.code === 'PGRST202') throw fail('Route deletion is temporarily unavailable. Please contact support.', 503);
+        if (result.error?.code === '23503') throw fail('This route has ticket records. Cancel it in the schedule to stop new bookings.', 409);
+        if (!check(result)) throw fail('Route not found.', 404);
+        res.json({ message: 'Route deleted.' });
     });
     app.get('/api/staff', allow('admin'), async (req, res) => {
         res.json(check(await db.from('staff_users').select('id, username, email, role').order('username')));
