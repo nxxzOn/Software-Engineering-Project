@@ -216,3 +216,25 @@ test('only administrators can add routes with a schedule or delete routes withou
     assert.equal((await remove('TR-01', admin)).status, 409);
     assert.equal((await remove('TR-MISSING', admin)).status, 404);
 });
+
+test('only administrators can update route dates together with the selected daily setting', async t => {
+    const f = await fixture(t);
+    f.database.rpc = async (name, args) => {
+        f.calls.push({ rpc: name, args });
+        return { data: { updated: 8, skipped: 2 }, error: null };
+    };
+    const admin = await login(f.base, 'manager', 'admin-pass', 'staff_portal');
+    const passenger = await login(f.base);
+    const path = '/api/trains/reschedule';
+    const departureDate = '2099-03-01';
+    assert.equal((await post(f.base, path, { departureDate }, passenger)).status, 403);
+    assert.equal((await post(f.base, path, { departureDate: '2000-01-01', repeatDaily: true }, admin)).status, 400);
+    for (const repeatDaily of [true, false, null]) {
+        const response = await post(f.base, path, { departureDate, repeatDaily }, admin);
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { updated: 8, skipped: 2 });
+    }
+    assert.deepEqual(f.calls.filter(call => call.rpc), [true, false, null].map(p_repeat_daily => ({
+        rpc: 'app_shift_train_dates', args: { p_date: departureDate, p_repeat_daily }
+    })));
+});

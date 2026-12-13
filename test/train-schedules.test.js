@@ -156,3 +156,27 @@ test('authenticated booking uses the atomic database operation', async t => {
     assert.equal(call.args.p_count, 1);
     assert.equal(auth.calls.some(call => call.operation === 'update'), false);
 });
+
+test('daily routes refresh once per Saudi calendar day even when requests overlap', async t => {
+    let now = Date.parse('2026-12-13T20:59:00Z');
+    let refreshed = 0;
+    const databaseClient = {
+        rpc(name, args) {
+            assert.equal(name, 'app_shift_train_dates');
+            assert.deepEqual(args, { p_date: null, p_repeat_daily: null });
+            refreshed++;
+            return { abortSignal: async () => ({ error: null }) };
+        }
+    };
+    const query = { select: () => query, order: () => query, abortSignal: async () => live() };
+    const base = await serve(t, createApp({ databaseClient, supabaseClient: { from: () => query }, now: () => now }));
+    const schedule = async () => (await fetch(base + '/api/trains')).json();
+    const before = await Promise.all([schedule(), schedule()]);
+    assert.deepEqual(before.map(result => result.today), ['2026-12-13', '2026-12-13']);
+    assert.equal(refreshed, 1);
+
+    now += 60000;
+    const after = await Promise.all([schedule(), schedule()]);
+    assert.deepEqual(after.map(result => result.today), ['2026-12-14', '2026-12-14']);
+    assert.equal(refreshed, 2);
+});
