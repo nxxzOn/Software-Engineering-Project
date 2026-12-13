@@ -4,10 +4,10 @@ const { once } = require('node:events');
 const { createApp } = require('../server');
 const { databaseFixture, login } = require('../test-support/database.cjs');
 
-async function fixture(t) {
+async function fixture(t, trains = []) {
     const data = databaseFixture();
     const app = createApp({ databaseClient: data.database, scheduleService: {
-        getTrainSchedulesWithFallback: async () => ({ trains: [], source: 'live', bookingAllowed: true })
+        getTrainSchedulesWithFallback: async () => ({ trains, source: 'live', bookingAllowed: true })
     } });
     const server = app.listen(0, '127.0.0.1');
     t.after(() => { app.locals.dispose(); server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
@@ -166,4 +166,53 @@ test('missing database functions produce an actionable failure without success',
     const response = await post(f.base, '/api/book', { trainID: 'TR-01', numberOfTickets: 1, paymentMethod: 'Cash at Station' }, headers);
     assert.equal(response.status, 503);
     assert.match((await response.json()).message, /002-simple-app.sql/);
+});
+
+test('routes with available seats cannot be booked after their departure date or after cancellation', async t => {
+    const f = await fixture(t, [
+        { trainID: 'TR-OLD', status: 'On Time', departureDate: '2000-01-01', availableSeats: 50 },
+        { trainID: 'TR-CANCEL', status: 'Cancelled', departureDate: '2099-01-01', availableSeats: 50 },
+        { trainID: 'TR-NEXT', status: 'On Time', departureDate: '2099-01-01', availableSeats: 50 }
+    ]);
+    const schedule = await (await fetch(f.base + '/api/trains')).json();
+    const reasons = schedule.trains.map(train => train.bookingUnavailableReason);
+    assert.match(reasons[0], /departure date has passed/);
+    assert.match(reasons[1], /cancelled/);
+    assert.equal(reasons[2], '');
+
+    const headers = await login(f.base);
+    const payload = { numberOfTickets: 1, paymentMethod: 'Cash at Station' };
+    for (const [index, trainID] of ['TR-OLD', 'TR-CANCEL'].entries()) {
+        const response = await post(f.base, '/api/book', { ...payload, trainID }, headers);
+        assert.equal(response.status, 409);
+        assert.equal((await response.json()).message, reasons[index]);
+    }
+    assert.equal(f.calls.filter(call => call.rpc === 'app_book').length, 0);
+    assert.equal((await post(f.base, '/api/book', { ...payload, trainID: 'TR-NEXT' }, headers)).status, 200);
+    assert.equal(f.calls.filter(call => call.rpc === 'app_book').length, 1);
+});
+
+test('only administrators can add routes with a schedule or delete routes without ticket history', async t => {
+    const f = await fixture(t);
+    f.database.rpc = async (name, args) => {
+        assert.equal(name, 'app_delete_train');
+        if (args.p_train_id === 'TR-01') return { error: { code: '23503' } };
+        return { data: f.tables.trains.some(train => train.trainID === args.p_train_id), error: null };
+    };
+    const admin = await login(f.base, 'manager', 'admin-pass', 'staff_portal');
+    const passenger = await login(f.base);
+    const route = { departureStation: 'Riyadh', arrivalStation: 'Dammam', price: 150,
+        departureDate: '2099-03-01', departureTime: '14:30', totalCapacity: 25 };
+    const remove = (trainID, headers) => fetch(f.base + '/api/trains/' + trainID, { method: 'DELETE', headers });
+    assert.equal((await post(f.base, '/api/trains', route, passenger)).status, 403);
+    assert.equal((await remove('TR-01', passenger)).status, 403);
+    assert.equal((await post(f.base, '/api/trains', { ...route, departureDate: '2000-01-01' }, admin)).status, 400);
+    assert.equal((await post(f.base, '/api/trains', route, admin)).status, 201);
+    const train = f.tables.trains.at(-1);
+    assert.equal(train.departureDate, route.departureDate);
+    assert.equal(train.departuretime, route.departureTime);
+    assert.equal(train.availableSeats, route.totalCapacity);
+    assert.equal((await remove(train.trainID, admin)).status, 200);
+    assert.equal((await remove('TR-01', admin)).status, 409);
+    assert.equal((await remove('TR-MISSING', admin)).status, 404);
 });

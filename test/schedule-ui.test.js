@@ -70,3 +70,14 @@ test('admin edit actions are hidden while displaying cached schedules', async ()
     await vm.runInContext('loadSchedules()', f.context);
     assert.doesNotMatch(f.getElementById('scheduleList').innerHTML, /openEditModal/);
 });
+
+test('booking UI shows why a departed route with seats cannot be selected', async () => {
+    const f = ui();
+    f.respond({ ...f.live, trains: [{ ...f.live.trains[0],
+        departureDate: '2000-01-01', bookingUnavailableReason: 'This train’s departure date has passed.' }] });
+    await vm.runInContext('loadBookingTrains()', f.context);
+    const html = f.getElementById('train-selection-list').innerHTML;
+    assert.match(html, /2000-01-01/);
+    assert.match(html, /departure date has passed/);
+    assert.doesNotMatch(html, /onclick="selectTrainForBooking/);
+});
