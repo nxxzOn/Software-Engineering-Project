@@ -1,0 +1,29 @@
+name: Metro Non-functional Tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  non-functional-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Run isolated core tests
+        run: |
+          set -o pipefail
+          mkdir -p test-results
+          node --test test/non-functional-core.test.js | tee test-results/non-functional-core.tap
+      - run: npm ci
+      - name: Run HTTP tests
+        run: |
+          set -o pipefail
+          mkdir -p test-results
+          node --test test/non-functional-http.test.js | tee test-results/non-functional-http.tap
+      - name: Upload non-functional results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: non-functional-results
+          path: test-results/
